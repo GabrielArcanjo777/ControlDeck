@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>ControlDeck</title>
+<style>
+:root{font-family:Inter,Segoe UI,sans-serif;color:#eef2ff;background:#080b12}*{box-sizing:border-box}
+body{margin:0;background:linear-gradient(135deg,#080b12,#111827);min-height:100vh}
+header{height:64px;display:flex;align-items:center;gap:18px;padding:0 20px;border-bottom:1px solid #283044;position:sticky;top:0;background:#0b0f19ee;z-index:5}
+h1{font-size:19px;margin:0}.pill{padding:6px 10px;border:1px solid #334155;border-radius:999px;font-size:12px}.ok{color:#86efac}.warn{color:#fde68a}
+main{padding:14px;display:grid;grid-template-columns:1.35fr 1fr;gap:14px}.card{background:#0d1320;border:1px solid #263044;border-radius:14px;overflow:hidden;box-shadow:0 16px 40px #0004}.head{display:flex;align-items:center;gap:8px;padding:10px;border-bottom:1px solid #253049}.head b{margin-right:auto}
+input,textarea,button,select{background:#111827;color:#e5e7eb;border:1px solid #334155;border-radius:8px;padding:8px}button{cursor:pointer}button:hover{border-color:#60a5fa;background:#172033}.url{flex:1}.shot{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;background:#05070b;cursor:crosshair}.desktopShot{cursor:default}.tabs{display:flex;gap:5px;overflow:auto;padding:8px}.tab{white-space:nowrap;font-size:11px;max-width:220px;overflow:hidden;text-overflow:ellipsis}.active{border-color:#22c55e}.tools{padding:10px;display:grid;grid-template-columns:1fr 1fr;gap:8px}.full{grid-column:1/-1}.logs{height:220px;overflow:auto;padding:10px;font:12px/1.45 Consolas,monospace;background:#050912}.log{padding:3px 0;border-bottom:1px solid #172033}.good{color:#86efac}.bad{color:#fca5a5}.muted{color:#94a3b8}.windows{max-height:220px;overflow:auto;padding:8px}.win{display:flex;gap:6px;padding:5px;border-bottom:1px solid #1f2937}.win span{flex:1;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:950px){main{grid-template-columns:1fr}}
+</style>
+</head><body>
+<header>
+  <h1>ControlDeck</h1>
+  <span id="status" class="pill warn">iniciando</span>
+  <span class="pill">monitor seguro: direita</span>
+  <span id="metric" class="pill">0 ações</span>
+</header>
+<main>
+<section class="card">
+  <div class="head"><b>Navegador controlado</b><span id="browserMeta" class="muted"></span></div>
+  <div class="head"><input id="url" class="url" placeholder="https://..." /><button onclick="go()">Ir</button><button onclick="act({op:'reload'})">↻</button></div>
+  <div id="tabs" class="tabs"></div>
+  <img id="browserShot" class="shot" src="/api/browser/screenshot.jpg" />
+  <div class="tools">
+    <select id="op"><option>click</option><option>fill</option><option>type</option><option>text</option></select>
+    <input id="target" placeholder="texto, CSS ou label" />
+    <input id="value" class="full" placeholder="valor para fill/type" />
+    <button onclick="smartAction()">Executar ação DOM</button>
+    <button onclick="snapshot()">Inspecionar DOM</button>
+  </div>
+</section>
+<section class="card">
+  <div class="head"><b>Desktop — monitor direito</b><button onclick="loadWindows()">Janelas</button></div>
+  <img id="desktopShot" class="shot desktopShot" src="/api/desktop/screenshot.png?monitor=1" />
+  <div id="windows" class="windows"></div>
+</section><section class="card">
+  <div class="head"><b>Batch / Sequência</b><span class="muted">várias ações em uma chamada</span></div>
+  <div class="tools">
+    <textarea id="batch" class="full" rows="9">[
+  {"op":"goto","url":"https://www.google.com"},
+  {"op":"fill","selector":"textarea[name='q']","value":"ControlDeck test"},
+  {"op":"press","key":"Enter"},
+  {"op":"wait","ms":800}
+]</textarea>
+    <button onclick="runBatch()">Rodar batch</button>
+    <button onclick="document.getElementById('batch').value='[]'">Limpar</button>
+  </div>
+</section>
+<section class="card">
+  <div class="head"><b>Live log</b><button onclick="logs.innerHTML=''">Limpar</button></div>
+  <div id="logs" class="logs"></div>
+</section>
+</main>
+<script>
+const $=s=>document.querySelector(s);let count=0,lastMs=0;
+async function api(url,opt={}){const r=await fetch(url,{headers:{'Content-Type':'application/json'},...opt});return r.json()}
+function log(msg,cls=''){const d=document.createElement('div');d.className='log '+cls;d.textContent=new Date().toLocaleTimeString()+'  '+msg;$('#logs').prepend(d)}
+function bump(ms){count++;lastMs=ms||lastMs;$('#metric').textContent=`${count} ações • ${lastMs||0} ms`}
+async function act(a){const r=await api('/api/browser/action',{method:'POST',body:JSON.stringify(a)});bump(r.ms);log(`${a.op} → ${r.ok?'OK':'ERRO'} (${r.ms} ms)`,r.ok?'good':'bad');refresh();return r}
+async function go(){const u=$('#url').value.trim();if(u)await act({op:'goto',url:u.startsWith('http')?u:'https://'+u})}
+async function smartAction(){const op=$('#op').value,t=$('#target').value,v=$('#value').value;const a={op};if(t.startsWith('#')||t.startsWith('.')||t.includes('['))a.selector=t;else a.text=t;if(op==='fill'||op==='type')a.value=v;await act(a)}
+</script><script>
+async function refreshState(){try{const s=await api('/api/state');$('#status').textContent='online';$('#status').className='pill ok';const tabs=$('#tabs');tabs.innerHTML='';for(const t of s.tabs){const b=document.createElement('button');b.className='tab '+(t.active?'active':'');b.textContent=`${t.index}: ${t.title||t.url}`;b.onclick=()=>act({op:'select',index:t.index});tabs.appendChild(b);if(t.active){$('#url').value=t.url;$('#browserMeta').textContent=t.title||''}}}catch(e){$('#status').textContent='offline';$('#status').className='pill bad'}}
+function refreshShots(){const t=Date.now();$('#browserShot').src='/api/browser/screenshot.jpg?t='+t;$('#desktopShot').src='/api/desktop/screenshot.png?monitor=1&t='+t}
+async function refresh(){await refreshState();refreshShots()}
+async function snapshot(){const r=await api('/api/browser/snapshot');if(r.ok){log(`DOM: ${r.result.items.length} elementos • ${r.result.title}`,'good');console.table(r.result.items)}else log(r.error,'bad')}
+async function runBatch(){try{const actions=JSON.parse($('#batch').value);const r=await api('/api/browser/batch',{method:'POST',body:JSON.stringify({actions})});count+=r.results.length;lastMs=r.ms;$('#metric').textContent=`${count} ações • ${lastMs} ms`;log(`BATCH ${r.results.length} ações → ${r.ok?'OK':'ERRO'} (${r.ms} ms)`,r.ok?'good':'bad');refresh()}catch(e){log('Batch inválido: '+e.message,'bad')}}
+async function desk(a){const r=await api('/api/desktop/action',{method:'POST',body:JSON.stringify(a)});bump(r.ms);log(`desktop ${a.op} → ${r.ok?'OK':'ERRO'} (${r.ms} ms)`,r.ok?'good':'bad');refreshShots();return r}
+async function loadWindows(){const r=await api('/api/desktop/windows'),box=$('#windows');box.innerHTML='';for(const w of (r.result||[])){const row=document.createElement('div');row.className='win';const s=document.createElement('span');s.textContent=w.title;const f=document.createElement('button');f.textContent='Foco';f.onclick=()=>desk({op:'focus',title:w.title});const m=document.createElement('button');m.textContent='→ direita';m.onclick=()=>desk({op:'move',title:w.title,safe:true});row.append(s,f,m);box.appendChild(row)}}
+$('#browserShot').addEventListener('click',e=>{const im=e.currentTarget,x=Math.round(e.offsetX/im.clientWidth*im.naturalWidth),y=Math.round(e.offsetY/im.clientHeight*im.naturalHeight);act({op:'clickAt',x,y})});
+const ws=new WebSocket(`ws://${location.host}/ws`);ws.onopen=()=>log('Live channel conectado','good');ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.type==='action:end')log(`${m.data.kind} ${m.data.ok?'✓':'✕'} ${m.data.ms} ms`,m.data.ok?'good':'bad')};ws.onclose=()=>log('Live channel desconectado','bad');
+refresh();setInterval(refreshState,1500);setInterval(refreshShots,900);
+</script>
+</body></html>
