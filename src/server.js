@@ -1,292 +1,84 @@
-const express = require('express');
-const http = require('http');
-const path = require('path');
-const { spawn } = require('child_process');
-const { WebSocketServer } = require('ws');
-const BrowserEngine = require('./browser');
+const express=require('express');
+const http=require('http');
+const crypto=require('crypto');
+const path=require('path');
+const { spawn }=require('child_process');
+const BrowserEngine=require('./browser');
+const { ActionQueue }=require('./queue');
 
-const ROOT = path.resolve(__dirname, '..');
-const PORT = Number(process.env.PORT || 4782);
-const TOKEN = process.env.CONTROLDECK_TOKEN || '';
-const startedAt = Date.now();
-const app = express();
-const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
+const ROOT=path.resolve(__dirname,'..');
+const app=express();
+const server=http.createServer(app);
+const queue=new ActionQueue();
+const sessionToken=process.env.CONTROLDECK_SESSION_TOKEN || crypto.randomBytes(24).toString('hex');
+const browser=new BrowserEngine(()=>{});
 
-app.use(express.json({ limit: '4mb' }));
-app.use((req, res, next) => {
-  if (!TOKEN || !req.path.startsWith('/api/')) return next();
-  const supplied = req.headers['x-controldeck-token'] || req.query.token;
-  if (supplied !== TOKEN) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+app.disable('x-powered-by');
+app.use(express.json({limit:'1mb'}));
+app.use((req,res,next)=>{
+  if (req.path==='/api/health') return next();
+  const t=req.headers['x-controldeck-token'];
+  if (t!==sessionToken) return res.status(401).json({ok:false,error:'unauthorized'});
   next();
 });
-app.use(express.static(path.join(ROOT, 'static')));
 
-const events = [];
-const metrics = { actions: 0, ok: 0, failed: 0, totalMs: 0, byKind: {} };
-function emit(type, data = {}) {
-  const evt = { ts: Date.now(), type, data };
-  events.push(evt);
-  if (events.length > 400) events.splice(0, events.length - 400);
-  const msg = JSON.stringify(evt);
-  for (const ws of wss.clients) if (ws.readyState === 1) ws.send(msg);
-}
-
-class ActionQueue {
-  constructor() { this.tail = Promise.resolve(); this.pending = 0; this.running = null; this.seq = 1; }
-  enqueue(label, fn) {
-    const id = `q${this.seq++}`;
-    this.pending++;
-    const run = async () => {
-      this.pending--;
-      this.running = { id, label, startedAt: Date.now() };
-      emit('queue:start', this.running);
-      try { return await fn(id); }
-      finally { emit('queue:end', { id, label }); this.running = null; }
-    };
-    const p = this.tail.then(run, run);
-    this.tail = p.catch(() => {});
-    return p;
-  }
-  status() { return { pending: this.pending, running: this.running }; }
-}
-
-const queue = new ActionQueue();
-const browser = new BrowserEngine(emit);
 class DesktopBridge {
-  constructor() { this.seq = 1; this.pending = new Map(); this.proc = null; this.buffer = ''; this.start(); }
-  start() {
-    if (this.proc && !this.proc.killed) return;
-    this.proc = spawn('py', ['-3.11', path.join(__dirname, 'desktop_bridge.py')], {
-      cwd: ROOT, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
-    });
-    this.buffer = '';
-    this.proc.stdout.on('data', chunk => {
-      this.buffer += chunk.toString();
-      const lines = this.buffer.split(/\r?\n/);
-      this.buffer = lines.pop();
+  constructor(){ this.proc=null; this.seq=1; this.pending=new Map(); if (process.env.CONTROLDECK_DISABLE_DESKTOP!=='1') this._spawn(); }
+  _spawn(){
+    if (this.proc) return;
+    const py=process.env.CONTROLDECK_PYTHON || 'py';
+    const bridgePath=process.env.CONTROLDECK_DESKTOP_BRIDGE || path.join(__dirname,'desktop_bridge.py');
+    const args=process.env.CONTROLDECK_PYTHON ? [bridgePath] : ['-3.11',bridgePath];
+    this.proc=spawn(py,args,{cwd:ROOT,stdio:['pipe','pipe','pipe'],windowsHide:true,env:{...process.env,PYTHONIOENCODING:'utf-8',PYTHONUTF8:'1'}});
+    let buf='';
+    this.proc.stdout.on('data',chunk=>{
+      buf+=chunk.toString(); const lines=buf.split(/\r?\n/); buf=lines.pop();
       for (const line of lines) {
         if (!line.trim().startsWith('{')) continue;
-        try {
-          const msg = JSON.parse(line);
-          const p = this.pending.get(msg.id);
-          if (p) { this.pending.delete(msg.id); p.resolve(msg); }
-        } catch {}
+        try { const msg=JSON.parse(line); const p=this.pending.get(msg.id); if (p){ this.pending.delete(msg.id); clearTimeout(p.timer); p.resolve(msg); } } catch {}
       }
     });
-    this.proc.stderr.on('data', d => emit('desktop:stderr', { text: d.toString().slice(0, 1200) }));
-    this.proc.on('exit', code => {
-      emit('desktop:exit', { code });
-      this.proc = null;
-      for (const [id, p] of this.pending) { p.reject(new Error('Desktop bridge exited')); this.pending.delete(id); }
-    });
-    emit('desktop:started', {});
+    this.proc.on('exit',()=>{ const err=new Error('Desktop bridge exited'); for (const p of this.pending.values()){ clearTimeout(p.timer); p.reject(err); } this.pending.clear(); this.proc=null; });
   }
-  request(action, timeout = 6000) {
-    this.start();
-    const id = this.seq++;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`Desktop timeout for ${action.op}`));
-      }, timeout);
-      this.pending.set(id, {
-        resolve: m => { clearTimeout(timer); resolve(m); },
-        reject: e => { clearTimeout(timer); reject(e); },
-      });
-      this.proc.stdin.write(JSON.stringify({ id, action }) + '\n');
+  request(action,timeout=6000){
+    if (process.env.CONTROLDECK_DISABLE_DESKTOP==='1') return Promise.reject(new Error('Desktop disabled'));
+    if (!this.proc) this._spawn();
+    const id=this.seq++;
+    return new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{ this.pending.delete(id); try{this.proc?.kill();}catch{} reject(new Error(`Desktop timeout for ${action.op}`)); },timeout);
+      this.pending.set(id,{resolve,reject,timer});
+      this.proc.stdin.write(JSON.stringify({id,action})+'\n');
     });
   }
-
-  async restart() {
-    if (this.proc && !this.proc.killed) this.proc.kill();
-    this.proc = null;
-    await new Promise(r => setTimeout(r, 120));
-    this.start();
-    return true;
-  }
 }
+const desktop=new DesktopBridge();
 
-const desktop = new DesktopBridge();
+function confirmed(req){ return req.headers['x-controldeck-confirm']==='yes'; }
+function cleanAction(body,req){ const action={...(body||{})}; delete action.__confirmedByServer; action.__confirmedByServer=confirmed(req); return action; }
+function errorResponse(res,e,status=400){ return res.status(status).json({ok:false,error:e.message,code:e.code,details:e.details}); }
 
-async function timed(kind, payload, fn) {
-  const t0 = performance.now();
-  emit('action:start', { kind, payload });
-  try {
-    const result = await fn();
-    const ms = Math.round((performance.now() - t0) * 10) / 10;
-    metrics.actions++; metrics.ok++; metrics.totalMs += ms;
-    metrics.byKind[kind] = metrics.byKind[kind] || { count: 0, ok: 0, failed: 0, totalMs: 0 };
-    metrics.byKind[kind].count++; metrics.byKind[kind].ok++; metrics.byKind[kind].totalMs += ms;
-    emit('action:end', { kind, ms, ok: true, result });
-    return { ok: true, ms, result };
-  } catch (e) {
-    const ms = Math.round((performance.now() - t0) * 10) / 10;
-    metrics.actions++; metrics.failed++; metrics.totalMs += ms;
-    metrics.byKind[kind] = metrics.byKind[kind] || { count: 0, ok: 0, failed: 0, totalMs: 0 };
-    metrics.byKind[kind].count++; metrics.byKind[kind].failed++; metrics.byKind[kind].totalMs += ms;
-    emit('action:end', { kind, ms, ok: false, error: e.message });
-    return { ok: false, ms, error: e.message };
-  }
-}
+app.get('/api/health',(_q,res)=>res.json({ok:true,name:'ControlDeck',version:'3.2.0-hardened',desktop:process.env.CONTROLDECK_DISABLE_DESKTOP!=='1'}));
+app.get('/api/state',async(_q,res)=>{ try{res.json({ok:true,tabs:await browser.tabs(),queueDepth:queue.depth});}catch(e){errorResponse(res,e,500);} });
+app.post('/api/browser/action',(req,res)=>queue.run(async()=>{ try{res.json({ok:true,result:await browser.action(cleanAction(req.body,req))});}catch(e){errorResponse(res,e);} }).catch(e=>errorResponse(res,e,503)));
 
-function publicMetrics() {
-  const byKind = {};
-  for (const [k, v] of Object.entries(metrics.byKind)) {
-    byKind[k] = { ...v, avgMs: v.count ? Math.round((v.totalMs / v.count) * 10) / 10 : 0 };
-  }
-  return {
-    ...metrics,
-    avgMs: metrics.actions ? Math.round((metrics.totalMs / metrics.actions) * 10) / 10 : 0,
-    uptimeMs: Date.now() - startedAt,
-    queue: queue.status(), byKind,
-  };
-}
-app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, name: 'ControlDeck', version: '2.0.0', uptimeMs: Date.now() - startedAt, queue: queue.status() });
-});
-app.get('/api/metrics', (_req, res) => res.json({ ok: true, ...publicMetrics() }));
-app.get('/api/events', (req, res) => {
-  const limit = Math.min(400, Math.max(1, Number(req.query.limit || 120)));
-  res.json({ ok: true, events: events.slice(-limit) });
-});
-app.get('/api/state', async (_req, res) => {
-  const [browserState, mons, wins] = await Promise.all([
-    browser.status().catch(e => ({ running: false, error: e.message, tabs: [] })),
-    desktop.request({ op: 'monitors' }).catch(() => ({ result: [] })),
-    desktop.request({ op: 'windows' }).catch(() => ({ result: [] })),
-  ]);
-  res.json({
-    ok: true, browser: browserState,
-    tabs: browserState.tabs || [],
-    monitors: mons.result || [], safeMonitor: 1,
-    windows: wins.result || [], queue: queue.status(), metrics: publicMetrics(),
-  });
-});
-
-app.get('/api/browser/snapshot', async (req, res) => {
-  res.json(await timed('browser:snapshot', {}, () => browser.snapshot(Number(req.query.limit || 220))));
-});
-app.post('/api/browser/action', async (req, res) => {
-  const out = await queue.enqueue(`browser:${req.body.op}`, () => timed('browser:action', req.body, () => browser.action(req.body)));
-  res.json(out);
-});
-
-app.post('/api/browser/batch', async (req, res) => {
-  const actions = Array.isArray(req.body) ? req.body : req.body.actions || [];
-  const stopOnError = Array.isArray(req.body) ? true : req.body.stopOnError !== false;
-  const result = await queue.enqueue('browser:batch', async () => {
-    const out = []; const t0 = performance.now();
-    for (const action of actions) {
-      const r = await timed('browser:batch-item', action, () => browser.action(action));
-      out.push({ action, ...r });
-      if (!r.ok && stopOnError) break;
+app.post('/api/browser/batch',(req,res)=>queue.run(async()=>{
+  try{
+    const actions=Array.isArray(req.body)?req.body:(req.body.actions||[]);
+    if (actions.length>50) return res.status(413).json({ok:false,code:'BATCH_TOO_LARGE',error:'Maximum 50 actions per batch'});
+    const results=[];
+    for (const raw of actions) {
+      try { results.push({ok:true,result:await browser.action(cleanAction(raw,req))}); }
+      catch(e) { results.push({ok:false,error:e.message,code:e.code,details:e.details}); if (req.body.stopOnError!==false) break; }
     }
-    return { ok: out.every(x => x.ok), ms: Math.round((performance.now()-t0)*10)/10, results: out };
-  });
-  res.json(result);
-});
+    res.json({ok:results.every(x=>x.ok),results});
+  } catch(e){ errorResponse(res,e); }
+}).catch(e=>errorResponse(res,e,503)));
+app.get('/api/browser/screenshot.jpg',async(req,res)=>{ try{const shot=await browser.screenshot(); res.set('X-ControlDeck-Screenshot',shot.screenshotId); res.set('X-ControlDeck-Observation',shot.observationId||''); res.type('jpg').send(shot.buffer);}catch(e){errorResponse(res,e,500);} });
+app.post('/api/desktop/action',(req,res)=>queue.run(async()=>{ try{const r=await desktop.request(cleanAction(req.body,req)); if(!r.ok) throw new Error(r.error); res.json({ok:true,bridgeMs:r.ms,result:r.result});}catch(e){errorResponse(res,e);} }).catch(e=>errorResponse(res,e,503)));
+app.get('/api/desktop/screenshot.png',async(req,res)=>{ try{const r=await desktop.request({op:'screenshot',observationId:req.query.observationId||undefined}); if(!r.ok) throw new Error(r.error); res.set('X-ControlDeck-Screenshot',r.result.screenshotId); res.set('X-ControlDeck-Observation',r.result.observationId||''); res.sendFile(r.result.path);}catch(e){errorResponse(res,e,500);} });
 
-app.post('/api/browser/restart', async (_req, res) => {
-  const out = await queue.enqueue('browser:restart', () => timed('browser:restart', {}, async () => {
-    await browser.start(true); return browser.status();
-  }));
-  res.json(out);
-});
-app.get('/api/browser/screenshot.jpg', async (req, res) => {
-  try {
-    const buf = await browser.screenshot({ quality: Number(req.query.quality || 74), fullPage: req.query.fullPage === '1' });
-    res.type('jpg').send(buf);
-  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
-});
-
-app.post('/api/desktop/action', async (req, res) => {
-  const out = await queue.enqueue(`desktop:${req.body.op}`, () => timed('desktop:action', req.body, async () => {
-    let r;
-    try { r = await desktop.request(req.body, req.body.timeout || 6000); }
-    catch (e) { await desktop.restart(); r = await desktop.request(req.body, req.body.timeout || 6000); }
-    if (!r.ok) throw new Error(r.error);
-    return { bridgeMs: r.ms, data: r.result };
-  }));
-  res.json(out);
-});
-
-app.get('/api/desktop/windows', async (_req, res) => {
-  const r = await desktop.request({ op: 'windows' });
-  res.json(r);
-});
-app.get('/api/desktop/controls', async (req, res) => {
-  const r = await desktop.request({ op: 'controls', title: String(req.query.title || ''), limit: Number(req.query.limit || 160) });
-  res.json(r);
-});
-app.get('/api/desktop/screenshot.png', async (req, res) => {
-  try {
-    const r = await desktop.request({ op: 'screenshot', monitor: req.query.monitor || 1 });
-    if (!r.ok) throw new Error(r.error);
-    res.sendFile(r.result);
-  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
-});
-
-async function executeStep(step) {
-  if (step.engine === 'browser') return timed('sequence:browser', step.action, () => browser.action(step.action));
-  if (step.engine === 'desktop') return timed('sequence:desktop', step.action, async () => {
-    const r = await desktop.request(step.action, step.action?.timeout || 6000);
-    if (!r.ok) throw new Error(r.error);
-    return r.result;
-  });
-  return { ok: false, error: `Unknown engine: ${step.engine}` };
-}
-
-app.post('/api/sequence', async (req, res) => {
-  const steps = req.body.steps || [];
-  const stopOnError = req.body.stopOnError !== false;
-  const out = await queue.enqueue('sequence', async () => {
-    const results = [];
-    for (const step of steps) {
-      const r = await executeStep(step); results.push({ step, ...r });
-      if (!r.ok && stopOnError) break;
-    }
-    return { ok: results.every(x => x.ok), results };
-  });
-  res.json(out);
-});
-app.post('/api/command', async (req, res) => {
-  const body = req.body || {};
-  if (body.steps) {
-    const stopOnError = body.stopOnError !== false;
-    const out = await queue.enqueue('command:sequence', async () => {
-      const results = [];
-      for (const step of body.steps) {
-        const r = await executeStep(step); results.push({ step, ...r });
-        if (!r.ok && stopOnError) break;
-      }
-      return { ok: results.every(x => x.ok), results };
-    });
-    return res.json(out);
-  }
-  if (!body.engine || !body.action) return res.status(400).json({ ok: false, error: 'engine/action or steps required' });
-  const out = await queue.enqueue(`command:${body.engine}`, () => executeStep({ engine: body.engine, action: body.action }));
-  res.json(out);
-});
-
-app.post('/api/desktop/restart', async (_req, res) => {
-  res.json(await timed('desktop:restart', {}, () => desktop.restart()));
-});
-
-const shutdown = async signal => {
-  emit('server:shutdown', { signal });
-  await browser.stop().catch(() => {});
-  if (desktop.proc && !desktop.proc.killed) desktop.proc.kill();
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 1500).unref();
-};
-process.on('SIGINT', () => shutdown('SIGINT'));
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-
-(async () => {
+const PORT=Number(process.env.PORT||4782);
+(async()=>{
   await browser.start();
-  server.listen(PORT, '127.0.0.1', () => {
-    console.log(`ControlDeck v2 http://127.0.0.1:${PORT}`);
-    emit('server:ready', { port: PORT, version: '2.0.0' });
-  });
-})();
+  server.listen(PORT,'127.0.0.1',()=>console.log(`ControlDeck safe mode: http://127.0.0.1:${PORT}\nSession token: ${sessionToken}`));
+})().catch(e=>{ console.error(e); process.exit(1); });
