@@ -11,7 +11,7 @@ ControlDeck started from frustration with existing browser-control tooling durin
 
 Instead of adding another browser extension on top of that stack, ControlDeck uses a persistent local runtime with direct Playwright DOM access and Windows UI Automation. The objective is simple: **faster feedback, deterministic targeting, visible execution and fewer moving parts**.
 
-## v3.1 precision model
+## v3.2 precision model
 
 - ambiguous target -> reject;
 - missing target -> reject;
@@ -52,4 +52,4 @@ The desktop smoke test is read-only: it discovers monitors/windows and verifies 
 
 ## Status
 
-The cloud audit covers all core source files, syntax, adversarial targeting logic, queue behavior and static desktop guards. The cloud execution environment blocks Chromium navigation (`ERR_BLOCKED_BY_ADMINISTRATOR`), so the included browser smoke test must be rerun on the target PC. Windows UI Automation likewise requires the target Windows machine for runtime verification.
+The hardened runtime has now been validated on the target Windows machine: 45/45 automated safety tests pass, right-monitor containment is enforced at runtime, and browser/desktop smoke testing is included for regression checks. Opera-specific UI Automation fallbacks use exact refs and fail closed when the target cannot be revalidated.

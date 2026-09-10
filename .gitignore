@@ -1,8 +1,13 @@
 node_modules/
 data/
-*.log
 .env
-*.zip
-*.b64
+*.log
+.DS_Store
 __pycache__/
 *.pyc
+*.pyo
+tests/diag_popup.js
+*.zip
+*.b64
+npm_test_output.txt
+controldeck_v31/
