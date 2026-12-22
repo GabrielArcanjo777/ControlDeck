@@ -46,7 +46,7 @@ No Windows, com navegador e desktop:
 ```powershell
 npm install
 py -3.11 -m pip install -r requirements-windows.txt
-npm test                              # 56 testes, não abre navegador
+npm test                              # 57 testes, não abre navegador
 npm run test:browser-smoke            # abre um navegador de verdade
 py -3.11 tests\windows_desktop_smoke.py   # só leitura: lista monitores e janelas
 npm start                             # imprime a URL e o token da sessão
@@ -89,13 +89,13 @@ Se o elemento for um botão "Pagar", a mesma chamada de clique devolve isto e n�
 
 ## Testes
 
-`npm test` roda 56 testes com `node:test`:
+`npm test` roda 57 testes com `node:test`:
 
 | Arquivo | Testes | O que verifica |
 |---|---|---|
 | `safety.test.js` | 13 | classificação de risco dos alvos |
 | `browser_logic.test.js` | 12 | refs, validação, popup, abas e `eval` desligado, com página simulada |
-| `server.test.js` | 5 | API no ar: token, confirmação só pelo cabeçalho, só em `127.0.0.1`, erros |
+| `server.test.js` | 6 | API no ar: token, confirmação só pelo cabeçalho, só em `127.0.0.1`, erros |
 | `desktop.test.js` | 2 | sem Python ou com o processo morto, a ação é recusada e o servidor continua de pé |
 | `validator.test.js` | 4 | formato das ações |
 | `queue.test.js` | 2 | fila serializada |

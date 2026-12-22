@@ -53,6 +53,10 @@ app.use((e,_req,res,_next)=>errorResponse(res,e,e.status||500));
 const PORT=Number(process.env.PORT||4782);
 async function start(){
   await browser.start();
+  server.once('error',e=>{
+    console.error(e.code==='EADDRINUSE'?`Port ${PORT} is already in use. Close the other ControlDeck or set PORT.`:e);
+    process.exit(1);
+  });
   server.listen(PORT,'127.0.0.1',()=>console.log(`ControlDeck safe mode: http://127.0.0.1:${PORT}\nSession token: ${sessionToken}`));
 }
 if (require.main===module) start().catch(e=>{ console.error(e); process.exit(1); });
