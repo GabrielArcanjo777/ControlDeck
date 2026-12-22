@@ -3,7 +3,7 @@
 ## Problemas
 
 1. `static/index.html` existe, mas `src/server.js` não serve arquivos estáticos, e a função `api()` da página não envia `x-controldeck-token`. Se fosse servida, toda chamada levaria 401.
-2. 18 dos 45 testes (`tests/static.test.js`) só verificam que um texto existe no código-fonte. Uma regra pode quebrar sem que esses testes percebam, desde que o texto continue lá.
+2. Quando a demanda foi aberta, 18 dos 45 testes (`tests/static.test.js`) só verificam que um texto existe no código-fonte. Uma regra pode quebrar sem que esses testes percebam, desde que o texto continue lá.
 
 ## Objetivo
 
