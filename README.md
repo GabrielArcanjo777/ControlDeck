@@ -21,7 +21,8 @@ observar ──► escolher ref ──► conferir a observação ──► rech
 | elemento trocado ou removido | recusa |
 | clique por coordenada | exige screenshot recente, DOM e rolagem inalterados, confirmação e validação depois |
 | `eval` de JavaScript arbitrário | desligado |
-| clique importante | exige confirmação explícita (`x-controldeck-confirm: yes`) e validação da mudança |
+| clique importante, ou Enter que aciona um botão importante | exige confirmação explícita (`x-controldeck-confirm: yes`) e validação da mudança |
+| digitar em botão | recusa; botão só por `click`, com as regras de clique |
 | janelas e controles do desktop | por `ref`, revalidados na hora; nada fora do monitor mais à direita |
 | popup | não rouba a aba ativa |
 | fila de ações | uma automação por vez, para duas não brigarem pela mesma tela |
@@ -34,7 +35,7 @@ src/browser.js         Playwright: observação, refs, impressão digital, valid
 src/desktop.js         conversa com o processo Python do desktop
 src/desktop_bridge.py  UI Automation do Windows (processo Python separado)
 src/safety.js          classificação de risco do alvo
-src/validator.js       validação das ações recebidas
+src/validator.js       validação da mudança depois da ação
 ```
 
 ## Como rodar
@@ -46,7 +47,7 @@ No Windows, com navegador e desktop:
 ```powershell
 npm install
 py -3.11 -m pip install -r requirements-windows.txt
-npm test                              # 57 testes, não abre navegador
+npm test                              # 65 testes, não abre navegador
 npm run test:browser-smoke            # abre um navegador de verdade
 py -3.11 tests\windows_desktop_smoke.py   # só leitura: lista monitores e janelas
 npm start                             # imprime a URL e o token da sessão
@@ -84,20 +85,22 @@ Se o elemento for um botão "Pagar", a mesma chamada de clique devolve isto e n�
 | `CONTROLDECK_PROFILE` | pasta do perfil do navegador (padrão: `data/browser-profile`, fora do git) |
 | `CONTROLDECK_HEADLESS=1` | navegador sem janela |
 | `CONTROLDECK_DISABLE_DESKTOP=1` | desliga a parte de desktop |
+| `CONTROLDECK_DESKTOP_DATA` | pasta das capturas do desktop (padrão: `data/desktop`, fora do git) |
 | `CONTROLDECK_PYTHON` | Python usado no desktop (padrão: `py -3.11`) |
 | `PORT` | porta (padrão: 4782) |
 
 ## Testes
 
-`npm test` roda 57 testes com `node:test`:
+`npm test` roda 65 testes com `node:test`:
 
 | Arquivo | Testes | O que verifica |
 |---|---|---|
 | `safety.test.js` | 13 | classificação de risco dos alvos |
-| `browser_logic.test.js` | 12 | refs, validação, popup, abas e `eval` desligado, com página simulada |
+| `browser_logic.test.js` | 16 | refs, validação, Enter em formulário, popup, abas e `eval` desligado, com página simulada |
 | `server.test.js` | 6 | API no ar: token, confirmação só pelo cabeçalho, só em `127.0.0.1`, erros |
 | `desktop.test.js` | 2 | sem Python ou com o processo morto, a ação é recusada e o servidor continua de pé |
-| `validator.test.js` | 4 | formato das ações |
+| `desktop_bridge.test.js` | 4 | `desktop_bridge.py` com um Windows de mentira: pasta das capturas e confirmação do Enter (pulados sem Python) |
+| `validator.test.js` | 4 | a validação só passa se a página mudou de fato |
 | `queue.test.js` | 2 | fila serializada |
 | `static.test.js` | 18 | **procuram trechos no código-fonte** (ex.: que `eval` está desligado); protegem contra remoção acidental, mas não executam o comportamento |
 
@@ -105,7 +108,8 @@ Os smoke tests rodam à parte: `npm run test:browser-smoke` abre um navegador de
 
 ## Limitações
 
-- Só Windows para a parte de desktop, que hoje grava os screenshots em `D:\ControlDeck\data` (caminho fixo no `desktop_bridge.py`).
+- A parte de desktop é só para Windows; os testes automáticos dela usam um Windows de mentira.
+- O risco é reconhecido por palavras no botão ("pagar", "excluir"...). Botão só com ícone, sem texto nem `aria-label`, não é reconhecido como importante.
 - `static/index.html` não é servido pelo servidor e não manda o token; está registrado na [demanda 001](demandas/001-painel-e-testes-de-texto/README.md).
 - Comparação do token não é em tempo constante (risco baixo: só escuta em `127.0.0.1`).
 

@@ -38,7 +38,10 @@ function fingerprintMatches(expected={}, actual={}) {
   for (const key of ['tag','aria','placeholder','role','type']) {
     if (norm(expected[key]) && norm(expected[key]) !== norm(actual[key])) return false;
   }
-  if (norm(expected.text) && norm(expected.text) !== norm(actual.text)) return false;
+  // Campo muda de texto quando é preenchido; botão ou link que ganhou texto virou outro alvo.
+  const clickable = ['a','button'].includes(norm(expected.tag)) || norm(expected.role) === 'button';
+  const compareText = norm(expected.text) || (clickable && expected.text !== undefined);
+  if (compareText && norm(expected.text) !== norm(actual.text)) return false;
   return true;
 }
 

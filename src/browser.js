@@ -18,12 +18,15 @@ const CANDIDATES = [
 ].filter(Boolean);
 
 const DEFAULT_PROFILE = path.resolve(__dirname,'..','data','browser-profile');
+const NOT_TYPEABLE = ['button','submit','reset','image','checkbox','radio','file','color','range'];
+const ENTER = /(^|\+)(enter|numpadenter|[\r\n])$/i;
 const INTERACTIVE = 'a,button,input,textarea,select,[role="button"],[contenteditable="true"]';
 
 class BrowserEngine {
   constructor(emit=()=>{}) {
     this.emit=emit;
     this.context=null;
+    this.starting=null;
     this.activeTabId=null;
     this.tabsById=new Map();
     this.observationId=null;
@@ -39,7 +42,13 @@ class BrowserEngine {
     this.emit('browser:observation-invalidated',{reason});
   }
 
-  async start(){
+  // Chamadas que chegam juntas esperam a mesma abertura; duas abririam dois navegadores no mesmo perfil.
+  start(){
+    if (!this.starting) this.starting=this._launch().finally(()=>{ this.starting=null; });
+    return this.starting;
+  }
+
+  async _launch(){
     if (this.context) return;
     const executablePath=CANDIDATES.find(p=>fs.existsSync(p));
     if (!executablePath) throw new ControlDeckError('BROWSER_NOT_FOUND','No supported Chromium browser found');
@@ -184,6 +193,16 @@ class BrowserEngine {
     });
   }
 
+  // Enter num campo aciona o botão de envio do formulário: o risco é o desse botão.
+  async _enterInfo(handle,info){
+    const submit=await handle.evaluate(n=>{
+      if (n.tagName!=='INPUT' || !n.form) return '';
+      const b=[...n.form.elements].find(e=>e.type==='submit');
+      return b?[b.innerText||b.value||'',b.getAttribute('aria-label')||''].join(' '):'';
+    });
+    return {...info,text:`${info.text} ${submit}`};
+  }
+
   _requireImportantSafety(info,a){
     const risk=a.risk==='IMPORTANT_WRITE'?'IMPORTANT_WRITE':classifyTarget(info,a);
     if (risk!=='IMPORTANT_WRITE') return risk;
@@ -248,7 +267,7 @@ class BrowserEngine {
     if (op==='press') {
       const {target,info}=await this._resolveRef(a);
       if (!info.visible || info.disabled) throw new ControlDeckError('TARGET_NOT_ACTIONABLE','Target is hidden or disabled',{target:info});
-      this._requireImportantSafety(info,a);
+      this._requireImportantSafety(ENTER.test(a.key)?await this._enterInfo(target,info):info,a);
       const baseline=a.validate?await capture(page,a.validate):[];
       await target.focus();
       await target.press(a.key);
@@ -259,6 +278,11 @@ class BrowserEngine {
       const {target,info}=await this._resolveRef(a);
       if (!info.visible || info.disabled) throw new ControlDeckError('TARGET_NOT_ACTIONABLE','Target is hidden or disabled',{target:info});
       if (op==='click') this._requireImportantSafety(info,a);
+      if (op==='type') {
+        const editable=info.tag==='input'?!NOT_TYPEABLE.includes(info.type.toLowerCase()):['textarea','select'].includes(info.tag) || await target.evaluate(n=>n.isContentEditable);
+        if (!editable) throw new ControlDeckError('TARGET_NOT_EDITABLE','type only works on editable fields; use click for buttons',{target:info});
+        if (/[\r\n]/.test(String(a.value??''))) this._requireImportantSafety(await this._enterInfo(target,{text:''}),{...a,op:'press'});
+      }
       const baseline=a.validate?await capture(page,a.validate):[];
       if (op==='click') await target.click({timeout:a.timeout||3000});
       if (op==='fill') await target.fill(String(a.value??''),{timeout:a.timeout||3000});
