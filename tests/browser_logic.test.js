@@ -169,3 +169,11 @@ test('calls that arrive together open one browser only',async()=>{
   await Promise.all([e.tabs(),e.tabs(),e.tabs()]);
   assert.equal(launches,1); assert.equal(e.tabsById.size,1);
 });
+
+test('observation never carries what was typed in a password field',async()=>{
+  const e=new BrowserEngine();
+  const senha=await e._fingerprint(handle(element('',{tag:'input',type:'password',value:'minha-senha'})));
+  assert.ok(!JSON.stringify(senha).includes('minha-senha'));
+  const busca=await e._fingerprint(handle(element('',{tag:'input',type:'text',value:'livros'})));
+  assert.equal(busca.text,'livros');
+});
