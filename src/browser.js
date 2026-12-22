@@ -123,7 +123,8 @@ class BrowserEngine {
   async _fingerprint(handle){
     return handle.evaluate(n=>({
       tag:n.tagName.toLowerCase(),
-      text:(n.innerText||n.value||'').trim().slice(0,160),
+      // O que foi digitado numa senha não sai daqui: isto vai para quem chama a API.
+      text:n.getAttribute('type')?.toLowerCase()==='password'?'':(n.innerText||n.value||'').trim().slice(0,160),
       aria:n.getAttribute('aria-label')||'',
       placeholder:n.getAttribute('placeholder')||'',
       role:n.getAttribute('role')||'',
