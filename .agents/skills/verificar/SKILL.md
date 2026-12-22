@@ -11,7 +11,7 @@ npm test
 
 Precisa de `npm install`. Roda em qualquer sistema; não abre navegador nem toca no desktop.
 
-## Quando rodar também os smoke tests (só na máquina Windows de teste)
+## Quando rodar também os smoke tests (o de desktop, só na máquina Windows de teste)
 
 | Mexeu em | Rode |
 |---|---|
