@@ -16,7 +16,7 @@ Module._load=originalLoad;
 function element(text='Next', attrs={}){
   return {
     isConnected:true, tagName:(attrs.tag||'BUTTON').toUpperCase(), innerText:text, value:attrs.value||'', disabled:!!attrs.disabled,
-    offsetWidth:100, offsetHeight:20, getClientRects(){return [1]},
+    offsetWidth:100, offsetHeight:20, form:attrs.form||null, getClientRects(){return [1]},
     getAttribute(k){ return ({'aria-label':attrs.aria||'',placeholder:attrs.placeholder||'',role:attrs.role||'',type:attrs.type||''})[k]||''; }
   };
 }
@@ -130,4 +130,42 @@ test('new tab works after the last tab was closed',async()=>{
   e.context={async newPage(){return page();}};
   const r=await e.action({op:'new'});
   assert.equal(e.activeTabId,r.tabId);
+});
+
+test('type is refused on a button, because it would click it without confirmation',async()=>{
+  const {e,h}=engineWithHandle('Pagar');
+  await assert.rejects(()=>e.action({op:'type',ref:'@e1',observationId:'obs_a',value:'x'}),err=>err.code==='TARGET_NOT_EDITABLE');
+  assert.equal(h.clicks,0);
+});
+
+test('Enter inside a form with an important submit button needs confirmation',async()=>{
+  const inForm=label=>{
+    const {e}=engineWithHandle('');
+    const h=handle(element('',{tag:'input',form:{elements:[element(label,{type:'submit'})]}})); h.el.form.elements[0].type='submit';
+    e.refs.set('@e1',{handle:h,observationId:'obs_a',fingerprint:{tag:'input',text:'',aria:'',placeholder:'',role:'',type:''}});
+    return {e,h};
+  };
+  const pay=inForm('Pagar agora'), id={ref:'@e1',observationId:'obs_a'};
+  for (const key of ['Enter','NumpadEnter','Control+Enter','\n']) {
+    await assert.rejects(()=>pay.e.action({op:'press',key,...id}),err=>err.code==='CONFIRMATION_REQUIRED');
+  }
+  await assert.rejects(()=>pay.e.action({op:'type',value:'123\n',...id}),err=>err.code==='CONFIRMATION_REQUIRED');
+  assert.deepEqual([pay.h.presses,pay.h.el.value],[[],'']);
+  assert.equal(await pay.e.action({op:'press',key:'Tab',...id}),true);
+  assert.equal(await pay.e.action({op:'type',value:'123',...id}),true);
+  assert.equal(await inForm('Buscar').e.action({op:'press',key:'Enter',...id}),true);
+});
+
+test('button that had no text and gained one is refused',async()=>{
+  const {e,h}=engineWithHandle(''); h.el.innerText='Sim';
+  await assert.rejects(()=>e.action({op:'click',ref:'@e1',observationId:'obs_a'}),err=>err.code==='TARGET_CHANGED');
+  assert.equal(h.clicks,0);
+});
+
+test('calls that arrive together open one browser only',async()=>{
+  let launches=0;
+  chromium.launchPersistentContext=async()=>{ launches++; await new Promise(r=>setTimeout(r,5)); return {pages:()=>[page()],on(){}}; };
+  const e=new BrowserEngine();
+  await Promise.all([e.tabs(),e.tabs(),e.tabs()]);
+  assert.equal(launches,1); assert.equal(e.tabsById.size,1);
 });
