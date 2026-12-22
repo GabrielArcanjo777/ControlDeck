@@ -1,9 +1,13 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const Module=require('module');
+const path=require('path');
+process.env.CONTROLDECK_BROWSER=process.execPath; // só precisa existir: o playwright daqui é falso
+delete process.env.CONTROLDECK_PROFILE;
+const chromium={};
 const originalLoad=Module._load;
 Module._load=function(request,parent,isMain){
-  if(request==='playwright-core') return {chromium:{}};
+  if(request==='playwright-core') return {chromium};
   return originalLoad.call(this,request,parent,isMain);
 };
 const BrowserEngine=require('../src/browser');
@@ -98,4 +102,32 @@ test('main-frame navigation invalidates refs',()=>{
   const e=new BrowserEngine(); e.context={}; const p=page(); const t=e._registerPage(p,true); e.activeTabId=t;
   e.observationId='obs_x'; e.refs.set('@e1',{}); p.handlers.framenavigated(p);
   assert.equal(e.observationId,null); assert.equal(e.refs.size,0);
+});
+
+test('arbitrary eval is refused at runtime',async()=>{
+  const {e}=engineWithHandle('Next');
+  await assert.rejects(()=>e.action({op:'eval',code:'1+1'}),err=>err.code==='EVAL_DISABLED');
+});
+
+test('popup opened by the page does not steal the active tab',async()=>{
+  const handlers={}; const first=page();
+  chromium.launchPersistentContext=async()=>({pages:()=>[first],on(name,fn){handlers[name]=fn;}});
+  const e=new BrowserEngine(); await e.start();
+  const active=e.activeTabId;
+  handlers.page(page());
+  assert.equal(e.tabsById.size,2); assert.equal(e.activeTabId,active);
+});
+
+test('default browser profile lives inside the project, not on a fixed drive',async()=>{
+  let dir; chromium.launchPersistentContext=async d=>{ dir=d; return {pages:()=>[page()],on(){}}; };
+  await new BrowserEngine().start();
+  assert.equal(dir,path.resolve(__dirname,'..','data','browser-profile'));
+});
+
+test('new tab works after the last tab was closed',async()=>{
+  const {e}=engineWithHandle('Next');
+  e.tabsById.clear(); e.activeTabId=null;
+  e.context={async newPage(){return page();}};
+  const r=await e.action({op:'new'});
+  assert.equal(e.activeTabId,r.tabId);
 });

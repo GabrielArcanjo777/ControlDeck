@@ -1,12 +1,10 @@
 const express=require('express');
 const http=require('http');
 const crypto=require('crypto');
-const path=require('path');
-const { spawn }=require('child_process');
 const BrowserEngine=require('./browser');
+const { DesktopBridge }=require('./desktop');
 const { ActionQueue }=require('./queue');
 
-const ROOT=path.resolve(__dirname,'..');
 const app=express();
 const server=http.createServer(app);
 const queue=new ActionQueue();
@@ -22,35 +20,6 @@ app.use((req,res,next)=>{
   next();
 });
 
-class DesktopBridge {
-  constructor(){ this.proc=null; this.seq=1; this.pending=new Map(); if (process.env.CONTROLDECK_DISABLE_DESKTOP!=='1') this._spawn(); }
-  _spawn(){
-    if (this.proc) return;
-    const py=process.env.CONTROLDECK_PYTHON || 'py';
-    const bridgePath=process.env.CONTROLDECK_DESKTOP_BRIDGE || path.join(__dirname,'desktop_bridge.py');
-    const args=process.env.CONTROLDECK_PYTHON ? [bridgePath] : ['-3.11',bridgePath];
-    this.proc=spawn(py,args,{cwd:ROOT,stdio:['pipe','pipe','pipe'],windowsHide:true,env:{...process.env,PYTHONIOENCODING:'utf-8',PYTHONUTF8:'1'}});
-    let buf='';
-    this.proc.stdout.on('data',chunk=>{
-      buf+=chunk.toString(); const lines=buf.split(/\r?\n/); buf=lines.pop();
-      for (const line of lines) {
-        if (!line.trim().startsWith('{')) continue;
-        try { const msg=JSON.parse(line); const p=this.pending.get(msg.id); if (p){ this.pending.delete(msg.id); clearTimeout(p.timer); p.resolve(msg); } } catch {}
-      }
-    });
-    this.proc.on('exit',()=>{ const err=new Error('Desktop bridge exited'); for (const p of this.pending.values()){ clearTimeout(p.timer); p.reject(err); } this.pending.clear(); this.proc=null; });
-  }
-  request(action,timeout=6000){
-    if (process.env.CONTROLDECK_DISABLE_DESKTOP==='1') return Promise.reject(new Error('Desktop disabled'));
-    if (!this.proc) this._spawn();
-    const id=this.seq++;
-    return new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>{ this.pending.delete(id); try{this.proc?.kill();}catch{} reject(new Error(`Desktop timeout for ${action.op}`)); },timeout);
-      this.pending.set(id,{resolve,reject,timer});
-      this.proc.stdin.write(JSON.stringify({id,action})+'\n');
-    });
-  }
-}
 const desktop=new DesktopBridge();
 
 function confirmed(req){ return req.headers['x-controldeck-confirm']==='yes'; }
@@ -64,6 +33,7 @@ app.post('/api/browser/action',(req,res)=>queue.run(async()=>{ try{res.json({ok:
 app.post('/api/browser/batch',(req,res)=>queue.run(async()=>{
   try{
     const actions=Array.isArray(req.body)?req.body:(req.body.actions||[]);
+    if (!Array.isArray(actions)) return res.status(400).json({ok:false,code:'BAD_BATCH',error:'actions must be an array'});
     if (actions.length>50) return res.status(413).json({ok:false,code:'BATCH_TOO_LARGE',error:'Maximum 50 actions per batch'});
     const results=[];
     for (const raw of actions) {
@@ -77,8 +47,14 @@ app.get('/api/browser/screenshot.jpg',async(req,res)=>{ try{const shot=await bro
 app.post('/api/desktop/action',(req,res)=>queue.run(async()=>{ try{const r=await desktop.request(cleanAction(req.body,req)); if(!r.ok) throw new Error(r.error); res.json({ok:true,bridgeMs:r.ms,result:r.result});}catch(e){errorResponse(res,e);} }).catch(e=>errorResponse(res,e,503)));
 app.get('/api/desktop/screenshot.png',async(req,res)=>{ try{const r=await desktop.request({op:'screenshot',observationId:req.query.observationId||undefined}); if(!r.ok) throw new Error(r.error); res.set('X-ControlDeck-Screenshot',r.result.screenshotId); res.set('X-ControlDeck-Observation',r.result.observationId||''); res.sendFile(r.result.path);}catch(e){errorResponse(res,e,500);} });
 
+// JSON inválido vira resposta JSON; o padrão do Express é uma página HTML com o stack trace
+app.use((e,_req,res,_next)=>errorResponse(res,e,e.status||500));
+
 const PORT=Number(process.env.PORT||4782);
-(async()=>{
+async function start(){
   await browser.start();
   server.listen(PORT,'127.0.0.1',()=>console.log(`ControlDeck safe mode: http://127.0.0.1:${PORT}\nSession token: ${sessionToken}`));
-})().catch(e=>{ console.error(e); process.exit(1); });
+}
+if (require.main===module) start().catch(e=>{ console.error(e); process.exit(1); });
+
+module.exports={ server, browser, start };
