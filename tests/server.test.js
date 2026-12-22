@@ -1,6 +1,8 @@
 // Sobe a API de verdade (porta livre, sem navegador e sem desktop) e confere as travas pela rede.
 const test=require('node:test');
 const assert=require('node:assert/strict');
+const path=require('path');
+const {spawnSync}=require('child_process');
 process.env.CONTROLDECK_DISABLE_DESKTOP='1';
 process.env.CONTROLDECK_SESSION_TOKEN='token-de-teste';
 process.env.PORT='0';
@@ -50,4 +52,11 @@ test('batch refuses non-lists and more than 50 actions',async()=>{
   const big=await call('/api/browser/batch',{body:JSON.stringify(Array(51).fill({op:'observe'}))});
   assert.equal(big.status,413);
   assert.equal(received.length,0);
+});
+
+test('busy port ends with a clear message',()=>{
+  const code="const s=require('./src/server'); s.browser.start=async()=>{}; s.start();";
+  const r=spawnSync(process.execPath,['-e',code],{cwd:path.resolve(__dirname,'..'),env:{...process.env,PORT:String(server.address().port)},encoding:'utf8'});
+  assert.equal(r.status,1);
+  assert.match(r.stderr,/is already in use/); assert.doesNotMatch(r.stderr,/at Server/);
 });
