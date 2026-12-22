@@ -45,7 +45,7 @@ app.post('/api/browser/batch',(req,res)=>queue.run(async()=>{
 }).catch(e=>errorResponse(res,e,503)));
 app.get('/api/browser/screenshot.jpg',async(req,res)=>{ try{const shot=await browser.screenshot(); res.set('X-ControlDeck-Screenshot',shot.screenshotId); res.set('X-ControlDeck-Observation',shot.observationId||''); res.type('jpg').send(shot.buffer);}catch(e){errorResponse(res,e,500);} });
 app.post('/api/desktop/action',(req,res)=>queue.run(async()=>{ try{const r=await desktop.request(cleanAction(req.body,req)); if(!r.ok) throw new Error(r.error); res.json({ok:true,bridgeMs:r.ms,result:r.result});}catch(e){errorResponse(res,e);} }).catch(e=>errorResponse(res,e,503)));
-app.get('/api/desktop/screenshot.png',async(req,res)=>{ try{const r=await desktop.request({op:'screenshot',observationId:req.query.observationId||undefined}); if(!r.ok) throw new Error(r.error); res.set('X-ControlDeck-Screenshot',r.result.screenshotId); res.set('X-ControlDeck-Observation',r.result.observationId||''); res.sendFile(r.result.path);}catch(e){errorResponse(res,e,500);} });
+app.get('/api/desktop/screenshot.png',async(req,res)=>{ try{const r=await desktop.request({op:'screenshot',observationId:req.query.observationId||undefined}); if(!r.ok) throw new Error(r.error); res.set('X-ControlDeck-Screenshot',r.result.screenshotId); res.set('X-ControlDeck-Observation',r.result.observationId||''); res.sendFile(r.result.path,{dotfiles:'allow'});}catch(e){errorResponse(res,e,500);} });
 
 // JSON inválido vira resposta JSON; o padrão do Express é uma página HTML com o stack trace
 app.use((e,_req,res,_next)=>errorResponse(res,e,e.status||500));
@@ -59,6 +59,10 @@ async function start(){
   });
   server.listen(PORT,'127.0.0.1',()=>console.log(`ControlDeck safe mode: http://127.0.0.1:${PORT}\nSession token: ${sessionToken}`));
 }
-if (require.main===module) start().catch(e=>{ console.error(e); process.exit(1); });
+if (require.main===module) {
+  // o Playwright intercepta o SIGTERM e só fecha o navegador; sem isto o servidor continuaria no ar depois de um kill
+  process.once('SIGTERM',()=>Promise.resolve(browser.context?.close()).catch(()=>{}).finally(()=>process.exit(143)));
+  start().catch(e=>{ console.error(e); process.exit(1); });
+}
 
-module.exports={ server, browser, start };
+module.exports={ server, browser, desktop, start };

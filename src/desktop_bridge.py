@@ -1,4 +1,4 @@
-import json, sys, time, traceback, uuid, unicodedata
+import json, os, sys, time, traceback, uuid, unicodedata
 from pathlib import Path
 import mss
 import mss.tools
@@ -6,7 +6,7 @@ import win32con, win32gui
 from pywinauto import Desktop, Application, mouse
 from pywinauto.keyboard import send_keys
 
-OUT = Path(r'D:\ControlDeck\data')
+OUT = Path(os.environ.get('CONTROLDECK_DESKTOP_DATA') or Path(__file__).resolve().parents[1]/'data'/'desktop').resolve()
 OUT.mkdir(parents=True, exist_ok=True)
 state = {'observation_id': None, 'windows': {}, 'controls': {}}
 IMPORTANT_WORDS = [
@@ -321,12 +321,18 @@ def click_control(ref, observation_id, confirmed=False, validators=None, forced_
     if validators: validate_desktop(c['windowRef'],observation_id,validators,baseline)
     return True
 
-def press_control(ref, observation_id, key):
+def press_control(ref, observation_id, key, confirmed=False, validators=None, forced_important=False):
     allowed={'ENTER':'{ENTER}','TAB':'{TAB}','ESC':'{ESC}'}
     k=str(key).upper()
     if k not in allowed: raise RuntimeError('KEY_NOT_ALLOWED')
     c=get_control(ref,observation_id); wrapper,actual=resolve_control_runtime(c)
+    # Enter aciona o controle, entao vale a mesma regra do clique.
+    if k=='ENTER' and (forced_important or is_important(actual)):
+        if not confirmed: raise RuntimeError('CONFIRMATION_REQUIRED')
+        if not validators or not has_strong_desktop_validation(validators): raise RuntimeError('VALIDATION_REQUIRED')
+    baseline=capture_desktop(c['windowRef'],observation_id,validators) if validators else None
     wrapper.set_focus(); send_keys(allowed[k],pause=0.01)
+    if validators: validate_desktop(c['windowRef'],observation_id,validators,baseline)
     return {'key':k,'target':actual.get('automationId') or actual.get('name')}
 
 def fill_control(ref, observation_id, value):
@@ -354,7 +360,7 @@ def handle(a):
     if op=='scroll_page': return scroll_page(a['windowRef'],a['observationId'],a.get('direction','down'),a.get('count',1),a.get('step','large'))
     if op=='click': return click_control(a['ref'],a['observationId'],bool(a.get('__confirmedByServer')),a.get('validate'),a.get('risk')=='IMPORTANT_WRITE',bool(a.get('physical')),a.get('postDelayMs',0))
     if op=='fill': return fill_control(a['ref'],a['observationId'],a.get('value',''))
-    if op=='press_control': return press_control(a['ref'],a['observationId'],a.get('key'))
+    if op=='press_control': return press_control(a['ref'],a['observationId'],a.get('key'),bool(a.get('__confirmedByServer')),a.get('validate'),a.get('risk')=='IMPORTANT_WRITE')
     if op=='screenshot': return screenshot(a.get('observationId'))
     if op=='monitors': return monitors()
     raise RuntimeError(f'UNKNOWN_DESKTOP_OP:{op}')
