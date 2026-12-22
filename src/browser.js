@@ -1,4 +1,5 @@
 const fs = require('fs');
+const path = require('path');
 const { chromium } = require('playwright-core');
 const { id } = require('./ids');
 const { ControlDeckError } = require('./errors');
@@ -16,6 +17,7 @@ const CANDIDATES = [
   '/usr/bin/google-chrome',
 ].filter(Boolean);
 
+const DEFAULT_PROFILE = path.resolve(__dirname,'..','data','browser-profile');
 const INTERACTIVE = 'a,button,input,textarea,select,[role="button"],[contenteditable="true"]';
 
 class BrowserEngine {
@@ -41,7 +43,7 @@ class BrowserEngine {
     if (this.context) return;
     const executablePath=CANDIDATES.find(p=>fs.existsSync(p));
     if (!executablePath) throw new ControlDeckError('BROWSER_NOT_FOUND','No supported Chromium browser found');
-    const userDataDir=process.env.CONTROLDECK_PROFILE || 'D:/ControlDeck/data/browser-profile';
+    const userDataDir=process.env.CONTROLDECK_PROFILE || DEFAULT_PROFILE;
     this.context=await chromium.launchPersistentContext(userDataDir,{
       executablePath,
       headless:process.env.CONTROLDECK_HEADLESS==='1',
@@ -193,8 +195,16 @@ class BrowserEngine {
   }
 
   async action(a){
-    const page=await this.current();
     const op=a.op;
+    if (op==='new') { // antes de current(): precisa funcionar também depois de fechar a última aba
+      await this.start();
+      const p=await this.context.newPage();
+      const tabId=this._registerPage(p,true);
+      if (a.url) await p.goto(a.url,{waitUntil:'domcontentloaded',timeout:a.timeout||15000});
+      this._invalidateObservation('new-tab');
+      return {tabId,url:p.url()};
+    }
+    const page=await this.current();
     if (op==='goto') {
       await page.goto(a.url,{waitUntil:a.waitUntil||'domcontentloaded',timeout:a.timeout||15000});
       this._invalidateObservation('goto');
@@ -202,13 +212,6 @@ class BrowserEngine {
     }
     if (op==='observe') return this.observe();
     if (op==='select') return this.select(a.tabId);
-    if (op==='new') {
-      const p=await this.context.newPage();
-      const tabId=this._registerPage(p,true);
-      if (a.url) await p.goto(a.url,{waitUntil:'domcontentloaded',timeout:a.timeout||15000});
-      this._invalidateObservation('new-tab');
-      return {tabId,url:p.url()};
-    }
     if (op==='close') {
       const rec=this.tabsById.get(a.tabId||this.activeTabId);
       if (!rec) throw new ControlDeckError('TAB_NOT_FOUND','Tab not found');
