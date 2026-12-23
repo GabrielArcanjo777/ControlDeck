@@ -113,6 +113,10 @@ Os smoke tests rodam à parte: `npm run test:browser-smoke` abre um navegador de
 - `static/index.html` não é servido pelo servidor e não manda o token; está registrado na [demanda 001](demandas/001-painel-e-testes-de-texto/README.md).
 - Comparação do token não é em tempo constante (risco baixo: só escuta em `127.0.0.1`).
 
+## Como foi feito
+
+Programei com ajuda de IA (Claude Code), no código, nos testes e na documentação.
+
 ## O que eu aprendi
 
 - **Falhar fechado é uma escolha de projeto.** É mais fácil escrever automação que "sempre faz alguma coisa"; a parte difícil é decidir quando não fazer nada.
